@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail};
 use velune_core::session::{Actor, Session, rehearse};
 use velune_core::view;
 use velune_render::{Camera, Headless, MeshData, Scene};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -155,7 +155,7 @@ impl App {
         let r = guard.as_mut().unwrap();
         let keys = scene["objects"].as_array().into_iter().flatten().filter_map(|o| o["mesh"].as_str().map(String::from)).collect();
         self.load(r, keys, scene)?;
-        let scene: Scene = serde_json::from_value(scene.clone())?;
+        let scene = Scene::deserialize(scene)?;
         r.renderer.set_scene(scene);
         r.views(cameras, w, h)
     }

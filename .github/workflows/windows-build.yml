@@ -1,0 +1,65 @@
+name: Windows build and timings
+on:
+  push:
+    branches: [optimization]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  desktop:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: "4"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - run: node scripts/test-hierarchy.mjs
+      - run: rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Measure initial build, unchanged rebuild and source edit
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory reports
+          cargo -V
+          rustc -Vv
+          function Measure-Build([string]$label) {
+            $watch = [Diagnostics.Stopwatch]::StartNew()
+            cargo build --locked --timings -v 2>&1 | Out-File "reports/$label.log"
+            if ($LASTEXITCODE -ne 0) {
+              Get-Content "reports/$label.log" -Tail 40
+              throw "Build failed ($label)"
+            }
+            $watch.Stop()
+            Copy-Item target/cargo-timings/cargo-timing.html "reports/$label.html"
+            "- $label took $($watch.Elapsed.TotalSeconds) seconds" >> $env:GITHUB_STEP_SUMMARY
+          }
+          Measure-Build initial
+          Measure-Build unchanged
+          Select-String -Path reports/unchanged.log -Pattern 'Dirty |Compiling ' | ForEach-Object {
+            $_.Line >> $env:GITHUB_STEP_SUMMARY
+          }
+          $source = 'crates/velune-app/src/main.rs'
+          try {
+            Add-Content $source "`n// incremental rebuild probe"
+            Measure-Build edited
+          } finally {
+            git restore -- $source
+          }
+          if (Select-String -Path reports/unchanged.log -Pattern 'Compiling velune-app ' -Quiet) {
+            throw 'Unchanged build recompiled velune-app. See unchanged.log'
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-timings
+          path: reports/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: velune-windows-dev
+          path: target/debug/velune.exe
+          if-no-files-found: error
+      - run: cargo test --locked -p velune-core -p velune-render -p velune-texture --lib

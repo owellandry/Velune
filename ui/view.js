@@ -1,4 +1,5 @@
 // The 3D view: camera, picking, gizmos and direct manipulation.
+import { subtree } from "./hierarchy.js";
 import init, { Viewport } from "./pkg/velune_render.js";
 import { $, $$, h, S, get, request, toast, attempt, refresh, onSync, primary, object, isMesh, select, setPart, describeFaces, gesture, act, lastNode, freeNodeId, same } from "./state.js";
 
@@ -370,13 +371,21 @@ function points(id, verts) {
 // ---- gizmo -------------------------------------------------------------------------------------
 /** Where the handles sit and what they act on; null if there is nothing to handle. */
 function subject() {
-  const id = primary(), m = matrix(id);
+  const id = primary();
   if (S.preview || !id || S.tool === "select" || S.tool === "sculpt") return null;
+  const m = matrix(id);
   if (S.mode === "object") {
     if (S.tool === "push") return null;
     const own = m ?? [...(S.view.lights ?? []), ...(S.view.cameras ?? []), ...(S.view.joints ?? [])].find((l) => l.id === id)?.matrix;
     // Groups, cameras and hidden objects are not in the scene; groups sit in the middle of their parts.
-    const kids = below(id).map((k) => vp.bounds(k)).filter((b) => b.length === 6);
+    const kids = [];
+    if (!own) {
+      for (const k of subtree(S.doc.objects, [id])) {
+        if (k === id) continue;
+        const bounds = vp.bounds(k);
+        if (bounds.length === 6) kids.push(bounds);
+      }
+    }
     const at = own ? column(own, 3) : kids.length ? mul(kids.reduce((s, b) => add(s, mul(add([...b.slice(0, 3)], [...b.slice(3)]), 0.5)), [0, 0, 0]), 1 / kids.length) : null;
     return at && { at, axes: S.tool === "scale" && own ? [0, 1, 2].map((i) => norm(column(own, i))) : AXES };
   }
@@ -391,7 +400,6 @@ function subject() {
   const center = mul(pts.reduce((s, p) => add(s, p), [0, 0, 0]), 1 / pts.length);
   return { at: point(m, center), center, m, normal, axes: [0, 1, 2].map((i) => norm(column(m, i))) };
 }
-const below = (id) => Object.entries(S.doc.objects).filter(([, o]) => o.parent === id).flatMap(([k]) => [k, ...below(k)]);
 
 const path = (pts, close) => { const p = pts.map(screen); return p.includes(null) ? "" : "M" + p.map((q) => q.map((x) => x.toFixed(1)).join()).join("L") + (close ? "Z" : ""); };
 function el(tag, attrs, ...kids) {
@@ -499,8 +507,12 @@ function manipulate(e, g, label, compute) {
   dragging = true;
   const live = gesture(label), ids = S.mode === "object" ? S.objects : [];
   // Moving whole objects needs no new geometry, so the preview is local and only the result is sent. Joints bend their mesh.
-  const joint = ids.some((id) => [id, ...below(id)].some((k) => (scene.joints ?? []).some((j) => j.id === k)));
-  const moved = new Map(ids.flatMap((id) => [id, ...below(id)]).map((id) => [id, matrix(id)]).filter(([, m]) => m));
+  const affected = subtree(S.doc.objects, ids);
+  const joint = affected.size > 0 && scene.joints?.some((j) => affected.has(j.id));
+  const moved = new Map();
+  if (!joint && affected.size) {
+    for (const o of scene.objects) if (o.matrix && affected.has(o.id)) moved.set(o.id, o.matrix);
+  }
   let last = null;
   drag(e, (e) => {
     const r = compute(e);
