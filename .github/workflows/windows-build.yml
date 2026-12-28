@@ -20,6 +20,8 @@ jobs:
       - run: node scripts/test-hierarchy.mjs
       - run: rustup default stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: Measure initial build, unchanged rebuild and source edit
         shell: pwsh
         run: |
@@ -27,13 +29,18 @@ jobs:
           cargo -V
           rustc -Vv
           function Measure-Build([string]$label) {
+            Write-Host "Starting $label build"
             $watch = [Diagnostics.Stopwatch]::StartNew()
-            cargo build --locked --timings -v 2>&1 | Out-File "reports/$label.log"
+            cargo build --locked --timings -v 2>&1 |
+              Tee-Object -FilePath "reports/$label.log" |
+              Where-Object { "$_" -match '^\s*(Compiling|Dirty|Finished|error|warning|Downloading|Updating|Blocking)' } |
+              ForEach-Object { Write-Host "$_" }
             if ($LASTEXITCODE -ne 0) {
               Get-Content "reports/$label.log" -Tail 40
               throw "Build failed ($label)"
             }
             $watch.Stop()
+            Write-Host "$label took $($watch.Elapsed.TotalSeconds) seconds"
             Copy-Item target/cargo-timings/cargo-timing.html "reports/$label.html"
             "- $label took $($watch.Elapsed.TotalSeconds) seconds" >> $env:GITHUB_STEP_SUMMARY
           }
